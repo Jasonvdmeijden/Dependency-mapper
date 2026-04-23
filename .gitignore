@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+venv/
+.venv/
+*.egg-info/
+
+# Environment
+.env
+
+# Generated output
+output/
+
+# Claude session files
+.claude/
+
+# OS
+.DS_Store
+Thumbs.db
