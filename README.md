@@ -7,18 +7,6 @@ A two-part local toolchain for visualising codebase dependency graphs as part of
 
 ---
 
-## Screenshots
-
-### Graph overview — Path layout
-![Graph overview](docs/screenshots/graph-overview.png)
-
-### Node detail panel
-![Node detail panel](docs/screenshots/node-panel.png)
-
-### AI Select + selection stats
-![AI Select](docs/screenshots/ai-select.png)
-
----
 
 ## Features
 
