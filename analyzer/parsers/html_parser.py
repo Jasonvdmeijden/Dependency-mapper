@@ -1,8 +1,8 @@
 from __future__ import annotations
 import re
 from pathlib import Path
-from backend.parsers.base import AbstractParser
-from backend.schema import NodeImport
+from analyzer.parsers.base import AbstractParser
+from analyzer.schema import NodeImport
 
 _SCRIPT_SRC_RE = re.compile(r"""<script[^>]+src=['"]([^'"]+)['"]""", re.IGNORECASE)
 _LINK_HREF_RE = re.compile(

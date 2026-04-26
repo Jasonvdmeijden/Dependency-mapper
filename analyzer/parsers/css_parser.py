@@ -1,8 +1,8 @@
 from __future__ import annotations
 import re
 from pathlib import Path
-from backend.parsers.base import AbstractParser
-from backend.schema import NodeImport
+from analyzer.parsers.base import AbstractParser
+from analyzer.schema import NodeImport
 
 _IMPORT_RE = re.compile(
     r"""@(?:import|use|forward)\s+['"]([^'"]+)['"]""",

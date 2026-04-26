@@ -1,8 +1,8 @@
 from __future__ import annotations
 import re
 from pathlib import Path
-from backend.parsers.base import AbstractParser
-from backend.schema import NodeImport
+from analyzer.parsers.base import AbstractParser
+from analyzer.schema import NodeImport
 
 # ── Standard HTML refs ────────────────────────────────────────
 _SCRIPT_SRC_RE = re.compile(r"""<script[^>]+src=['"]([^'"]+)['"]""", re.IGNORECASE)
@@ -33,6 +33,10 @@ _STRUCTURAL_RE = re.compile(
 
 # ── Angular Material / CDK component prefixes ─────────────────
 _MATERIAL_PREFIXES = frozenset(["mat", "cdk", "mdc"])
+
+# Known app-namespace prefixes stripped before deriving a filename.
+# Only the first matching prefix is removed (one pass, first match wins).
+_STRIP_PREFIXES: tuple[str, ...] = ("app-", "shared-", "core-", "lib-", "my-", "the-")
 
 # Angular built-in structural / router elements — not user components
 _ANGULAR_BUILTINS = frozenset([
@@ -71,34 +75,33 @@ _HTML5_ELEMENTS = frozenset([
 _EXTERNAL_RE = re.compile(r"^https?://|^//")
 
 
+def _strip_selector_prefix(selector: str) -> str:
+    """Remove the first matching known namespace prefix; leave unknown prefixes intact."""
+    for prefix in _STRIP_PREFIXES:
+        stripped = selector.removeprefix(prefix)
+        if stripped != selector:
+            return stripped
+    return selector
+
+
 def _selector_to_filename_candidates(selector: str) -> list[str]:
     """
     Heuristically derive possible component filenames from a selector.
 
-    e.g. 'app-user-profile' →
-        ['user-profile.component.ts',
-         'user-profile/user-profile.component.ts']
-    'mat-button' → [] (Angular Material — external)
+    e.g. 'app-user-profile' → ['user-profile.component.ts',
+                                'user-profile/user-profile.component.ts']
+    'mat-button' → []  (Angular Material — external)
     """
-    parts = selector.split("-")
-    if not parts:
-        return []
-    prefix = parts[0]
-
-    # Angular Material / CDK selectors are external
-    if prefix in _MATERIAL_PREFIXES:
+    first_segment = selector.split("-")[0]
+    if first_segment in _MATERIAL_PREFIXES:
         return []
 
-    # Strip common app prefixes (app-, shared-, core-, lib-)
-    name_parts = parts[1:] if len(parts) > 1 else parts
-    base = "-".join(name_parts)
+    base = _strip_selector_prefix(selector)
     if not base:
         return []
 
     return [
-        # Flat: same directory
         f"{base}.component.ts",
-        # Subdirectory: base/base.component.ts  (most common Angular structure)
         f"{base}/{base}.component.ts",
     ]
 

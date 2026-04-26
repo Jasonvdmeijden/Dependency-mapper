@@ -1,8 +1,8 @@
 from __future__ import annotations
 import re
 from pathlib import Path
-from backend.parsers.javascript import JavaScriptParser
-from backend.schema import NodeImport
+from analyzer.parsers.javascript import JavaScriptParser
+from analyzer.schema import NodeImport
 
 _DECORATOR_TEMPLATE_RE = re.compile(r"""templateUrl\s*:\s*['"]([^'"]+)['"]""")
 _DECORATOR_STYLE_RE = re.compile(r"""styleUrls\s*:\s*\[([^\]]+)\]""")

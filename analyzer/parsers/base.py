@@ -1,7 +1,7 @@
 from __future__ import annotations
 from abc import ABC, abstractmethod
 from pathlib import Path
-from backend.schema import NodeImport
+from analyzer.schema import NodeImport
 
 
 class AbstractParser(ABC):

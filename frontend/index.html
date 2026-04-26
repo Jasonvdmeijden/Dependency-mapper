@@ -168,7 +168,7 @@
               <span class="sel-label">AI</span>
               <span class="sel-badge ai-no" id="badge-ai">Not selected</span>
             </div>
-            <div style="font-size:11px;color:var(--text-muted);margin-top:4px">
+            <div class="sel-hint">
               Right-click a node to select/deselect it and its descendants. Left-click to inspect.
             </div>
           </div>
@@ -189,8 +189,8 @@
     </div>
     <div id="legend-body">
     <div class="color-mode-toggle">
-      <button class="color-mode-btn active" data-mode="heat" onclick="setColorMode('heat')">Heat</button>
-      <button class="color-mode-btn" data-mode="tags" onclick="setColorMode('tags')">Tags</button>
+      <button class="color-mode-btn active" data-mode="heat">Heat</button>
+      <button class="color-mode-btn" data-mode="tags">Tags</button>
     </div>
     <div id="legend-title">Heat Map</div>
     <div id="heatmap-bar"></div>
@@ -198,7 +198,7 @@
       <span>Few connections</span>
       <span>Many</span>
     </div>
-    <div id="tag-legend" style="display:none"></div>
+    <div id="tag-legend" class="hidden"></div>
     <div class="legend-sel">
       <div class="legend-ring ring-human"></div>
       <span>Human selected</span>
@@ -210,11 +210,11 @@
 
     <div class="legend-divider"></div>
     <div class="legend-edge-title">Edge types</div>
-    <div class="legend-edge"><span class="legend-edge-line" style="background:#7c90b8"></span><span style="color:#7c90b8;font-size:9px">▶</span><span>Import</span></div>
-    <div class="legend-edge"><span class="legend-edge-line" style="background:#22d3ee"></span><span style="color:#22d3ee;font-size:9px">▶</span><span>Template</span></div>
-    <div class="legend-edge"><span class="legend-edge-line" style="background:#f472b6"></span><span style="color:#f472b6;font-size:9px">▶</span><span>Style</span></div>
-    <div class="legend-edge"><span class="legend-edge-line" style="background:#c084fc"></span><span style="color:#c084fc;font-size:9px">▶</span><span>Selector</span></div>
-    <div class="legend-edge"><span class="legend-edge-line" style="background:#fb923c"></span><span style="color:#fb923c;font-size:9px">▶</span><span>Lazy / dynamic</span></div>
+    <div class="legend-edge"><span class="legend-edge-line edge-import"></span><span class="legend-edge-arrow edge-import">▶</span><span>Import</span></div>
+    <div class="legend-edge"><span class="legend-edge-line edge-template"></span><span class="legend-edge-arrow edge-template">▶</span><span>Template</span></div>
+    <div class="legend-edge"><span class="legend-edge-line edge-style"></span><span class="legend-edge-arrow edge-style">▶</span><span>Style</span></div>
+    <div class="legend-edge"><span class="legend-edge-line edge-selector"></span><span class="legend-edge-arrow edge-selector">▶</span><span>Selector</span></div>
+    <div class="legend-edge"><span class="legend-edge-line edge-lazy"></span><span class="legend-edge-arrow edge-lazy">▶</span><span>Lazy / dynamic</span></div>
     </div><!-- /#legend-body -->
   </div><!-- /#legend -->
 
@@ -234,7 +234,7 @@
         <button class="group-mode-btn" data-mode="depth">Import Depth</button>
       </div>
 
-      <div id="forces-section-label" class="forces-section-label" style="margin-top:10px">Forces</div>
+      <div id="forces-section-label" class="forces-section-label spaced">Forces</div>
 
       <div id="row-node-spacing" class="force-row hidden">
         <label>Node spacing <span id="node-spacing-val">60</span></label>
@@ -289,7 +289,6 @@
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
           Add file…
         </button>
-        <input type="file" id="entry-file-input" multiple style="display:none" />
       </div>
       <div class="analyse-options">
         <label class="checkbox-label">

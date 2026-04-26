@@ -1,8 +1,8 @@
 from __future__ import annotations
 import re
 from pathlib import Path
-from backend.parsers.typescript import TypeScriptParser
-from backend.schema import NodeImport
+from analyzer.parsers.typescript import TypeScriptParser
+from analyzer.schema import NodeImport
 
 # ── Dynamic / lazy imports ────────────────────────────────────
 # Matches: import('./path'), loadChildren/loadComponent lazy arrow fns
@@ -145,7 +145,7 @@ class AngularParser(TypeScriptParser):
             if m:
                 inline_html = m.group(1) or m.group(2) or m.group(3) or ""
                 if inline_html.strip():
-                    from backend.parsers.angular_html_parser import AngularHTMLParser
+                    from analyzer.parsers.angular_html_parser import AngularHTMLParser
                     html_parser = AngularHTMLParser()
                     # Parse as a virtual file in the same directory
                     virtual = path.parent / "__inline_template__.html"
@@ -216,7 +216,7 @@ class AngularParser(TypeScriptParser):
         if path.stem.lower() in ("index", "public_api", "public-api"):
             try:
                 src = path.read_text(encoding="utf-8", errors="ignore")
-                from backend.parsers.javascript import _REEXPORT_RE
+                from analyzer.parsers.javascript import _REEXPORT_RE
                 return len(_REEXPORT_RE.findall(src)) > 0
             except OSError:
                 pass

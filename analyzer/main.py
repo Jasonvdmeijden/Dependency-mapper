@@ -38,14 +38,14 @@ def _derive_output_path(entry_files: tuple[Path, ...]) -> Path:
 )
 def main(entry: tuple[Path, ...], output: Path | None, no_ai: bool) -> None:
     """Analyse a codebase and output a dependency graph JSON."""
-    from backend.analyzer import Analyzer
+    from analyzer.analysis.analyzer import Analyzer
 
     resolved_output = Path(output) if output else _derive_output_path(entry)
 
     ai_client = None
     if not no_ai:
         try:
-            from backend.ai_client import AIClient
+            from ai.client import AIClient
             ai_client = AIClient()
             click.echo("AI tagging enabled.")
         except EnvironmentError as e:

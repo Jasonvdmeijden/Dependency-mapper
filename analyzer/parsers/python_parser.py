@@ -1,19 +1,11 @@
 from __future__ import annotations
 import ast
+import sys
 from pathlib import Path
-from backend.parsers.base import AbstractParser
-from backend.schema import NodeImport
+from analyzer.parsers.base import AbstractParser
+from analyzer.schema import NodeImport
 
-_STDLIB = frozenset([
-    "os", "sys", "re", "json", "math", "time", "datetime", "pathlib",
-    "typing", "collections", "itertools", "functools", "io", "abc",
-    "enum", "dataclasses", "copy", "shutil", "subprocess", "threading",
-    "logging", "unittest", "argparse", "hashlib", "base64", "urllib",
-    "http", "socket", "struct", "ctypes", "platform", "inspect",
-    "__future__", "builtins", "types", "weakref", "gc", "traceback",
-    "contextlib", "warnings", "importlib", "pkgutil", "ast", "dis",
-    "tokenize", "textwrap", "string", "pprint", "reprlib",
-])
+_STDLIB = frozenset(sys.stdlib_module_names) | {"__future__", "builtins"}
 
 
 class PythonParser(AbstractParser):

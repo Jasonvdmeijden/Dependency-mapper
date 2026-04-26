@@ -1,5 +1,8 @@
 // File I/O, state management, AI selection, and app bootstrap
 
+const SERVER_BASE_URL = 'http://localhost:5174';
+const WS_BASE_URL = SERVER_BASE_URL.replace(/^http/, 'ws');
+
 const state = {
   graph: null,
   fileHandle: null,
@@ -7,14 +10,85 @@ const state = {
   watchInterval: null,
   lastModified: null,
   selectedNodeId: null,
-  focusNodeId: null,       // left-click focus — highlights one-level deps permanently until cleared
-  hoverNodeId: null,       // transient hover highlight, only active when focusNodeId is null
-  selectionRoots: new Set(),   // IDs directly right-clicked; descendants are recursive
-  aiSelectionRoots: new Set(), // IDs directly returned by AI; descendants are recursive
+  focusNodeId: null,
+  hoverNodeId: null,
+  selectionRoots: new Set(),
+  aiSelectionRoots: new Set(),
   backendOnline: false,
+  edgeIndex: null,   // Map<nodeId, {in, out}> — built on graph load
+  entryFiles: [],    // {name, path} — active entry chips in the analyse modal
+  saveTimer: null,
+  toastTimer: null,
+  ws: null,
 };
 
-// ── File I/O ────────────────────────────────────────────────
+// ── File sources dispatch (F10) ──────────────────────────────
+
+const FILE_SOURCES = {
+  handle: {
+    active: () => !!state.fileHandle,
+    async save() {
+      const body = JSON.stringify(state.graph, null, 2);
+      const writable = await state.fileHandle.createWritable();
+      await writable.write(body);
+      await writable.close();
+      state.lastModified = (await state.fileHandle.getFile()).lastModified;
+    },
+    async checkModified() {
+      const file = await state.fileHandle.getFile();
+      if (file.lastModified !== state.lastModified) {
+        await readAndApply();
+        showToast('Graph reloaded (file changed)');
+      }
+    },
+  },
+  server: {
+    active: () => !!state.serverFilePath,
+    async save() {
+      const body = JSON.stringify(state.graph, null, 2);
+      const res = await fetch(
+        `${SERVER_BASE_URL}/file?path=${encodeURIComponent(state.serverFilePath)}`,
+        { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body }
+      );
+      if (!res.ok) throw new Error(await res.text());
+      const statRes = await fetch(`${SERVER_BASE_URL}/file/stat?path=${encodeURIComponent(state.serverFilePath)}`);
+      if (statRes.ok) state.lastModified = (await statRes.json()).mtime;
+    },
+    async checkModified() {
+      const res = await fetch(`${SERVER_BASE_URL}/file/stat?path=${encodeURIComponent(state.serverFilePath)}`);
+      if (!res.ok) return;
+      const { mtime } = await res.json();
+      if (mtime !== state.lastModified) {
+        state.lastModified = mtime;
+        await loadFileFromServer(state.serverFilePath);
+        showToast('Graph reloaded (file changed)');
+      }
+    },
+  },
+};
+
+// ── Graph application (F09) ──────────────────────────────────
+
+function _buildEdgeIndex(graphData) {
+  const idx = new Map(Object.keys(graphData.nodes).map(id => [id, { in: 0, out: 0 }]));
+  (graphData.edges || []).forEach(e => {
+    const src = idx.get(e.source);
+    const tgt = idx.get(e.target);
+    if (src) src.out++;
+    if (tgt) tgt.in++;
+  });
+  return idx;
+}
+
+function _applyGraph() {
+  _restoreSelectionRoots();
+  state.edgeIndex = _buildEdgeIndex(state.graph);
+  document.getElementById('empty-state').classList.add('hidden');
+  renderGraph(state.graph);
+  refreshPanel();
+}
+
+// ── File I/O ─────────────────────────────────────────────────
 
 async function loadFile() {
   try {
@@ -34,80 +108,50 @@ async function readAndApply() {
   if (!state.fileHandle) return;
   const file = await state.fileHandle.getFile();
   state.lastModified = file.lastModified;
-  const text = await file.text();
-  state.graph = JSON.parse(text);
-  _restoreSelectionRoots();
-  document.getElementById('empty-state').style.display = 'none';
-  renderGraph(state.graph);
-  refreshPanel();
+  state.graph = JSON.parse(await file.text());
+  _applyGraph();
 }
 
-let _saveTimer = null;
 function scheduleSave() {
-  clearTimeout(_saveTimer);
-  _saveTimer = setTimeout(saveFile, 500);
+  clearTimeout(state.saveTimer);
+  state.saveTimer = setTimeout(saveFile, 500);
 }
 
 async function saveFile() {
   if (!state.graph) return;
-  const body = JSON.stringify(state.graph, null, 2);
-  try {
-    if (state.fileHandle) {
-      const writable = await state.fileHandle.createWritable();
-      await writable.write(body);
-      await writable.close();
-      // Update lastModified so the watcher doesn't treat our own save as an external change
-      state.lastModified = (await state.fileHandle.getFile()).lastModified;
-    } else if (state.serverFilePath) {
-      const res = await fetch(
-        `http://localhost:5174/file?path=${encodeURIComponent(state.serverFilePath)}`,
-        { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body }
-      );
-      if (!res.ok) throw new Error(await res.text());
-      // Update lastModified so the watcher doesn't treat our own save as an external change
-      const statRes = await fetch(`http://localhost:5174/file/stat?path=${encodeURIComponent(state.serverFilePath)}`);
-      if (statRes.ok) state.lastModified = (await statRes.json()).mtime;
-    }
-  } catch (e) {
-    showToast('Save failed: ' + e.message);
-  }
+  const source = Object.values(FILE_SOURCES).find(s => s.active());
+  if (!source) return;
+  try { await source.save(); } catch (e) { showToast('Save failed: ' + e.message); }
 }
 
 async function autoLoadLatest() {
   try {
-    const res = await fetch('http://localhost:5174/output/latest');
+    const res = await fetch(`${SERVER_BASE_URL}/output/latest`);
     if (!res.ok) return;
     const filePath = res.headers.get('X-File-Path');
     const graph = await res.json();
     state.graph = graph;
-    _restoreSelectionRoots();
     state.fileHandle = null;
     state.serverFilePath = filePath;
-    const statRes = await fetch(`http://localhost:5174/file/stat?path=${encodeURIComponent(filePath)}`);
+    const statRes = await fetch(`${SERVER_BASE_URL}/file/stat?path=${encodeURIComponent(filePath)}`);
     state.lastModified = statRes.ok ? (await statRes.json()).mtime : null;
     updateWatchDot(true);
-    document.getElementById('empty-state').style.display = 'none';
-    renderGraph(state.graph);
-    refreshPanel();
+    _applyGraph();
     showToast(`Auto-loaded ${Object.keys(graph.nodes).length} nodes from ${filePath.split(/[\\/]/).pop()}`);
   } catch (_) {}
 }
 
 async function loadFileFromServer(filePath) {
   try {
-    const res = await fetch(`http://localhost:5174/file?path=${encodeURIComponent(filePath)}`);
+    const res = await fetch(`${SERVER_BASE_URL}/file?path=${encodeURIComponent(filePath)}`);
     if (!res.ok) throw new Error(await res.text());
     state.graph = await res.json();
-    _restoreSelectionRoots();
     state.fileHandle = null;
     state.serverFilePath = filePath;
-    // Seed mtime so first poll doesn't immediately trigger a reload
-    const statRes = await fetch(`http://localhost:5174/file/stat?path=${encodeURIComponent(filePath)}`);
+    const statRes = await fetch(`${SERVER_BASE_URL}/file/stat?path=${encodeURIComponent(filePath)}`);
     state.lastModified = statRes.ok ? (await statRes.json()).mtime : null;
     updateWatchDot(true);
-    document.getElementById('empty-state').style.display = 'none';
-    renderGraph(state.graph);
-    refreshPanel();
+    _applyGraph();
     showToast(`Loaded ${Object.keys(state.graph.nodes).length} nodes from ${filePath.split(/[\\/]/).pop()}`);
   } catch (e) {
     showToast('Auto-load failed: ' + e.message);
@@ -116,32 +160,15 @@ async function loadFileFromServer(filePath) {
 
 // ── File watcher ─────────────────────────────────────────────
 
+async function _watchTick() {
+  const source = Object.values(FILE_SOURCES).find(s => s.active());
+  if (!source) return;
+  try { await source.checkModified(); } catch (_) {}
+}
+
 function startWatch() {
   if (state.watchInterval) return;
-  state.watchInterval = setInterval(async () => {
-    try {
-      if (state.fileHandle) {
-        // Handle-based watch (loaded via file picker)
-        const file = await state.fileHandle.getFile();
-        if (file.lastModified !== state.lastModified) {
-          await readAndApply();
-          showToast('Graph reloaded (file changed)');
-        }
-      } else if (state.serverFilePath) {
-        // Server-based watch (loaded after analysis)
-        const res = await fetch(
-          `http://localhost:5174/file/stat?path=${encodeURIComponent(state.serverFilePath)}`
-        );
-        if (!res.ok) return;
-        const { mtime } = await res.json();
-        if (mtime !== state.lastModified) {
-          state.lastModified = mtime;
-          await loadFileFromServer(state.serverFilePath);
-          showToast('Graph reloaded (file changed)');
-        }
-      }
-    } catch (_) {}
-  }, 2000);
+  state.watchInterval = setInterval(_watchTick, 2000);
 }
 
 function stopWatch() {
@@ -172,11 +199,10 @@ function updateSelectionStats() {
   selectedIds.forEach(id => {
     if (state.selectionRoots.has(id) || state.aiSelectionRoots.has(id)) direct++;
   });
-  const recursive = selectedIds.size - direct;
 
   document.getElementById('sel-count').textContent = selectedIds.size;
   document.getElementById('sel-direct').textContent = direct;
-  document.getElementById('sel-recursive').textContent = recursive;
+  document.getElementById('sel-recursive').textContent = selectedIds.size - direct;
   el.classList.remove('hidden');
 }
 
@@ -190,15 +216,13 @@ function _restoreSelectionRoots() {
   });
 }
 
-// Human selection is handled recursively in graph.js: toggleHumanSelectionRecursive()
-
 // ── Backend health polling ────────────────────────────────────
 
 async function checkBackendHealth() {
   const controller = new AbortController();
   const tid = setTimeout(() => controller.abort(), 2000);
   try {
-    const res = await fetch('http://localhost:5174/health', { signal: controller.signal });
+    const res = await fetch(`${SERVER_BASE_URL}/health`, { signal: controller.signal });
     clearTimeout(tid);
     state.backendOnline = res.ok;
   } catch {
@@ -211,7 +235,7 @@ async function checkBackendHealth() {
     dot.title = 'Backend server reachable';
   } else {
     dot.className = 'offline';
-    dot.title = 'Backend server offline — start backend/server.py on localhost:5174';
+    dot.title = `Backend server offline — start backend/server.py on ${SERVER_BASE_URL}`;
   }
 }
 
@@ -234,18 +258,16 @@ function setAnalyseStatus(type, msg) {
 
 // ── Entry file chips ──────────────────────────────────────────
 
-const _entryFiles = []; // {name, path, handle}
-
 function _renderEntryChips() {
   const container = document.getElementById('entry-chips');
   container.innerHTML = '';
-  _entryFiles.forEach((f, i) => {
+  state.entryFiles.forEach((f, i) => {
     const chip = document.createElement('div');
     chip.className = 'entry-chip';
     chip.innerHTML = `<span class="entry-chip-name" title="${f.path}">${f.name}</span>
       <button class="entry-chip-remove" data-i="${i}" title="Remove">×</button>`;
     chip.querySelector('.entry-chip-remove').addEventListener('click', () => {
-      _entryFiles.splice(i, 1);
+      state.entryFiles.splice(i, 1);
       _renderEntryChips();
     });
     container.appendChild(chip);
@@ -258,14 +280,14 @@ async function openEntryFilePicker() {
     return;
   }
   try {
-    const res = await fetch('http://localhost:5174/browse');
+    const res = await fetch(`${SERVER_BASE_URL}/browse`);
     if (!res.ok) throw new Error(await res.text());
     const { files, error } = await res.json();
     if (error) throw new Error(error);
     (files || []).forEach(fullPath => {
-      if (_entryFiles.find(f => f.path === fullPath)) return;
+      if (state.entryFiles.find(f => f.path === fullPath)) return;
       const name = fullPath.replace(/\\/g, '/').split('/').pop();
-      _entryFiles.push({ name, path: fullPath });
+      state.entryFiles.push({ name, path: fullPath });
     });
     _renderEntryChips();
   } catch (e) {
@@ -275,11 +297,11 @@ async function openEntryFilePicker() {
 
 async function runAnalysis() {
   const noAi = document.getElementById('analyse-no-ai').checked;
-  const entries = _entryFiles.map(f => f.path).filter(Boolean);
+  const entries = state.entryFiles.map(f => f.path).filter(Boolean);
 
   if (!entries.length) { setAnalyseStatus('error', 'Add at least one entry file.'); return; }
   if (!state.backendOnline) {
-    setAnalyseStatus('error', 'Backend server is offline. Start it with:\nuv run --python 3.12 --with flask --with anthropic --with pydantic --with click --with python-dotenv backend/server.py');
+    setAnalyseStatus('error', 'Backend server is offline. See the start command above.');
     return;
   }
 
@@ -287,14 +309,10 @@ async function runAnalysis() {
   document.getElementById('analyse-run').disabled = true;
 
   try {
-    const res = await fetch('http://localhost:5174/analyze', {
+    const res = await fetch(`${SERVER_BASE_URL}/analyze`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        entry_files: entries,
-        no_ai: noAi,
-
-      }),
+      body: JSON.stringify({ entry_files: entries, no_ai: noAi }),
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || res.statusText);
@@ -305,14 +323,13 @@ async function runAnalysis() {
     await loadFileFromServer(output_file);
   } catch (e) {
     const msg = e.message.includes('Failed to fetch')
-      ? 'Cannot reach backend. Start server.py on localhost:5174.'
+      ? 'Cannot reach backend. See the start command above.'
       : e.message;
     setAnalyseStatus('error', msg);
   } finally {
     document.getElementById('analyse-run').disabled = false;
   }
 }
-
 
 // ── Clear selections ─────────────────────────────────────────
 
@@ -327,8 +344,7 @@ function clearSelections() {
   state.selectionRoots.clear();
   state.aiSelectionRoots.clear();
   scheduleSave();
-  updateAllNodeSelections();
-  updateSelectionStats();
+  refreshVisuals();
   refreshPanel();
   showToast('Selections cleared');
 }
@@ -357,7 +373,7 @@ async function runAiSelect() {
   };
 
   try {
-    const res = await fetch('http://localhost:5174/ai/select', {
+    const res = await fetch(`${SERVER_BASE_URL}/ai/select`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ query: prompt, graph: graphSummary }),
@@ -378,12 +394,11 @@ async function runAiSelect() {
         state.graph.nodes[id].selection.ai_root = state.aiSelectionRoots.has(id);
       }
     });
-    const matched = aiSelected.size;
 
     await saveFile();
-    updateAllNodeSelections();
+    refreshVisuals();
     refreshPanel();
-    showToast(`AI selected ${matched} node${matched !== 1 ? 's' : ''}`);
+    showToast(`AI selected ${aiSelected.size} node${aiSelected.size !== 1 ? 's' : ''}`);
   } catch (e) {
     showToast('AI select failed: ' + e.message);
   } finally {
@@ -401,7 +416,7 @@ function selectNode(nodeId) {
   state.selectedNodeId = nodeId;
   state.focusNodeId = nodeId;
   state.hoverNodeId = null;
-  applyFocusHighlight();
+  refreshVisuals();
   refreshPanel();
   document.getElementById('side-panel').classList.remove('hidden');
 }
@@ -421,10 +436,9 @@ function refreshPanel() {
   tagsEl.innerHTML = typeChip + (n.tags || []).map(t => `<span class="tag-chip">${t}</span>`).join('');
 
   document.getElementById('panel-connections').textContent = n.connection_count;
-  const inCount = (state.graph.edges || []).filter(e => e.target === n.id).length;
-  const outCount = (state.graph.edges || []).filter(e => e.source === n.id).length;
-  document.getElementById('panel-in').textContent = inCount;
-  document.getElementById('panel-out').textContent = outCount;
+  const edgeInfo = state.edgeIndex?.get(n.id) ?? { in: 0, out: 0 };
+  document.getElementById('panel-in').textContent = edgeInfo.in;
+  document.getElementById('panel-out').textContent = edgeInfo.out;
 
   const importsEl = document.getElementById('panel-imports');
   const internal = n.imports.filter(i => i.type === 'internal');
@@ -451,7 +465,7 @@ function closePanel() {
   state.selectedNodeId = null;
   state.focusNodeId = null;
   state.hoverNodeId = null;
-  applyFocusHighlight();
+  refreshVisuals();
 }
 
 function togglePanelCard(card) {
@@ -461,32 +475,40 @@ function togglePanelCard(card) {
 
 // ── Toast ─────────────────────────────────────────────────────
 
-let toastTimer = null;
 function showToast(msg) {
   const el = document.getElementById('toast');
   el.textContent = msg;
   el.classList.add('show');
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.remove('show'), 3000);
+  clearTimeout(state.toastTimer);
+  state.toastTimer = setTimeout(() => el.classList.remove('show'), 3000);
 }
 
 // ── AI activity log (WebSocket) ───────────────────────────────
 
-let _ws = null;
+const _ts = ev => new Date(ev.ts * 1000).toLocaleTimeString();
+
+const EVENT_FORMATTERS = {
+  'ai_start:select':  ev => `[${_ts(ev)}] AI select — "${ev.query}"`,
+  'ai_start:analyze': ev => `[${_ts(ev)}] Analysis started — ${(ev.entries || []).join(', ')}`,
+  'ai_start:tag':     ev => `[${_ts(ev)}] Tagging ${ev.file}…`,
+  'ai_done:select':   ev => `[${_ts(ev)}] AI select done — ${ev.node_ids?.length ?? 0} node(s) in ${ev.elapsed}s`,
+  'ai_done:analyze':  ev => `[${_ts(ev)}] Analysis done — ${ev.nodes} nodes, ${ev.edges} edges in ${ev.elapsed}s`,
+  'ai_done:tag':      ev => `[${_ts(ev)}] ${ev.file} — [${(ev.tags || []).join(', ') || 'no tags'}] (${ev.elapsed}s)`,
+  'ai_error':         ev => `[${_ts(ev)}] Error (${ev.op}${ev.file ? ' ' + ev.file : ''}) — ${ev.error}`,
+};
 
 function _wsConnect() {
-  if (_ws && (_ws.readyState === WebSocket.OPEN || _ws.readyState === WebSocket.CONNECTING)) return;
+  if (state.ws && (state.ws.readyState === WebSocket.OPEN || state.ws.readyState === WebSocket.CONNECTING)) return;
   try {
-    _ws = new WebSocket('ws://localhost:5174/ws');
-    _ws.onmessage = e => {
+    state.ws = new WebSocket(`${WS_BASE_URL}/ws`);
+    state.ws.onmessage = e => {
       try { _wsHandleEvent(JSON.parse(e.data)); } catch (_) {}
     };
-    _ws.onclose = () => {
-      _ws = null;
-      // Retry after 5 s if backend is online
+    state.ws.onclose = () => {
+      state.ws = null;
       setTimeout(() => { if (state.backendOnline) _wsConnect(); }, 5000);
     };
-    _ws.onerror = () => _ws?.close();
+    state.ws.onerror = () => state.ws?.close();
   } catch (_) {}
 }
 
@@ -494,33 +516,18 @@ function _wsHandleEvent(ev) {
   const log = document.getElementById('ai-log-list');
   if (!log) return;
 
+  const key = ev.type === 'ai_error' ? 'ai_error' : `${ev.type}:${ev.op}`;
+  const text = EVENT_FORMATTERS[key]?.(ev) ?? '';
+
   const item = document.createElement('div');
   item.className = `ai-log-item ai-log-${ev.type}`;
-
-  const ts = new Date(ev.ts * 1000).toLocaleTimeString();
-  let text = '';
-
-  if (ev.type === 'ai_start') {
-    if (ev.op === 'select') text = `[${ts}] AI select — "${ev.query}"`;
-    else if (ev.op === 'analyze') text = `[${ts}] Analysis started — ${(ev.entries || []).join(', ')}`;
-    else if (ev.op === 'tag') text = `[${ts}] Tagging ${ev.file}…`;
-  } else if (ev.type === 'ai_done') {
-    if (ev.op === 'select') text = `[${ts}] AI select done — ${ev.node_ids?.length ?? 0} node(s) in ${ev.elapsed}s`;
-    else if (ev.op === 'analyze') text = `[${ts}] Analysis done — ${ev.nodes} nodes, ${ev.edges} edges in ${ev.elapsed}s`;
-    else if (ev.op === 'tag') text = `[${ts}] ${ev.file} — [${(ev.tags || []).join(', ') || 'no tags'}] (${ev.elapsed}s)`;
-  } else if (ev.type === 'ai_error') {
-    text = `[${ts}] Error (${ev.op}${ev.file ? ' ' + ev.file : ''}) — ${ev.error}`;
-  }
-
   item.textContent = text;
   log.appendChild(item);
   log.scrollTop = log.scrollHeight;
 
-  // Badge on header
   const badge = document.getElementById('ai-log-badge');
   if (badge) {
-    const n = parseInt(badge.textContent || '0', 10);
-    badge.textContent = n + 1;
+    badge.textContent = (parseInt(badge.textContent || '0', 10) + 1).toString();
     badge.classList.remove('hidden');
   }
 }
@@ -533,15 +540,13 @@ function toggleAiLog() {
   document.getElementById('left-panels').classList.toggle('log-collapsed', collapsed);
   document.getElementById('side-panel').classList.toggle('log-collapsed', collapsed);
   if (!collapsed) {
-    const badge = document.getElementById('ai-log-badge');
-    if (badge) badge.classList.add('hidden');
+    document.getElementById('ai-log-badge')?.classList.add('hidden');
   }
 }
 
 // ── Boot ──────────────────────────────────────────────────────
 
 document.addEventListener('DOMContentLoaded', () => {
-  // Defer so neither call blocks initial page load / preview rendering
   setTimeout(async () => {
     await checkBackendHealth();
     if (state.backendOnline) {
@@ -557,11 +562,9 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('btn-load').addEventListener('click', loadFile);
   document.getElementById('btn-clear').addEventListener('click', clearSelections);
 
-  const legendHeader = document.getElementById('legend-header');
-  const legendToggle = document.getElementById('legend-toggle');
-  legendHeader.addEventListener('click', () => {
+  document.getElementById('legend-header').addEventListener('click', () => {
     const collapsed = document.getElementById('legend').classList.toggle('collapsed');
-    legendToggle.textContent = collapsed ? '+' : '−';
+    document.getElementById('legend-toggle').textContent = collapsed ? '+' : '−';
   });
   document.getElementById('entry-add-btn').addEventListener('click', openEntryFilePicker);
   document.getElementById('btn-analyse').addEventListener('click', openAnalyse);
@@ -575,9 +578,7 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('search-input').addEventListener('keydown', e => {
     if (e.key === 'Enter') runAiSelect();
   });
-
   document.getElementById('ai-log-header').addEventListener('click', toggleAiLog);
-
   document.getElementById('watch-toggle').addEventListener('click', () => {
     const active = document.querySelector('.toggle-dot').classList.contains('active');
     updateWatchDot(!active);
